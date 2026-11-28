@@ -18,6 +18,7 @@ const hoverSelects = (e) => e.pointerType === "mouse" && (globalThis.matchMedia?
 export { MenuStack };
 
 const seg = typeof Intl !== "undefined" && Intl.Segmenter ? new Intl.Segmenter("th", { granularity: "word" }) : null;
+const gseg = typeof Intl !== "undefined" && Intl.Segmenter ? new Intl.Segmenter("th", { granularity: "grapheme" }) : null;
 
 /** Load the atlas JSON (PixiJS Spritesheet format, nine-slice margins in meta.easyui) and the fonts. */
 export async function loadUi(PIXI, url, opts = {}) {
@@ -83,8 +84,9 @@ export class UiKit {
     return n;
   }
   /** Text placed by its baseline (like the CLI renderer), with a 1px drop shadow by default. */
-  text(str, { x = 0, y = 0, size = 10, color, title = false, align = "left", shadow, style = this.style } = {}) {
+  text(str, { x = 0, y = 0, size = 10, color, title = false, align = "left", shadow, style = this.style, maxW } = {}) {
     const C = this.colors(style);
+    if (maxW) str = this.fit(str, maxW, size, title);
     // padding keeps Thai upper vowels / tone marks (drawn above the measured ascent) from being clipped
     const st = { fontFamily: title ? ["Kanit Medium", "Kanit", "sans-serif"] : ["Kanit", "sans-serif"], fontSize: size, fill: color ?? C.text, padding: Math.ceil(size * 0.4) + 1 };
     const c = new this.PIXI.Container();
@@ -107,6 +109,19 @@ export class UiKit {
   }
   measure(str, size = 10, title = false) {
     return this.PIXI.CanvasTextMetrics.measureText(str, new this.PIXI.TextStyle({ fontFamily: title ? ["Kanit Medium", "Kanit"] : ["Kanit"], fontSize: size })).width;
+  }
+  /** Cut a label (by grapheme, so Thai marks stay on their consonant) with "…" so it is no wider than maxW. */
+  fit(str, maxW, size = 10, title = false) {
+    const s = String(str ?? "");
+    if (!maxW || this.measure(s, size, title) <= maxW) return s;
+    const g = gseg ? [...gseg.segment(s)].map((x) => x.segment) : [...s];
+    let lo = 0, hi = g.length;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (this.measure(g.slice(0, mid).join("") + "…", size, title) <= maxW) lo = mid;
+      else hi = mid - 1;
+    }
+    return g.slice(0, lo).join("").replace(/[\s·/,:;]+$/, "") + "…";
   }
   wrap(str, maxW, size = 10) {
     const out = [];
@@ -241,8 +256,8 @@ export class UiKit {
    * Game menu (title screen, pause menu, settings, save / load slots, controls help) drawn from a MenuStack.
    * Keyboard: ↑↓ W S move · ←→ A D change · Enter Space E pick · Esc Backspace back. Mouse / touch: hover selects,
    * tap picks; tap the left third of a choice row to go back one option; tap a slider where you want it.
-   * `text(str, { x, y, size, color, align })` lets a game draw labels with its own font (e.g. Easy Font bitmap text);
-   * the default is this kit's Kanit text. Returns a Container with .menu (MenuStack), .key(k), .bindKeys(target), .render().
+   * `text(str, { x, y, size, color, align, maxW })` lets a game draw labels with its own font (e.g. Easy Font bitmap text);
+   * the default is this kit's Kanit text. `maxW` is the room the label has (px): fit / ellipsize to it. Returns a Container with .menu (MenuStack), .key(k), .bindKeys(target), .render().
    */
   gameMenu({ pages, start, values, closable = true, w = 230, itemH = 22, gap = 3, vw = 480, vh = 270, dim = 0.6, text, hint, style = this.style, onAction, onChange, onClose, onOpen }) {
     const P = this.PIXI;
@@ -263,13 +278,13 @@ export class UiKit {
       const px = Math.round((vw - w) / 2);
       const py = Math.max(4, Math.round((vh - ph) / 2));
       c.addChild(this.panel({ x: px, y: py, w, h: ph, style }));
-      if (v.title) c.addChild(T(v.title, { x: vw / 2, y: py + 14, size: 10, color: C.title, align: "center" }));
+      if (v.title) c.addChild(T(v.title, { x: vw / 2, y: py + 14, size: 10, color: C.title, align: "center", maxW: w - 20 }));
       let y = py + top + 4;
       const ix = px + 12;
       const iw = w - 24;
       v.rows.forEach((r, i) => {
         if (r.kind === "info") {
-          c.addChild(T(r.label, { x: ix + 2, y: y + 10, size: 9, color: C.text }));
+          c.addChild(T(r.label, { x: ix + 2, y: y + 10, size: 9, color: C.text, maxW: iw - 4 }));
           y += 14 + gap;
           return;
         }
@@ -279,9 +294,11 @@ export class UiKit {
         row.addChild(this.nine(`button_${st}`, iw, itemH, style));
         const col = r.disabled ? C.disabled : i === v.index ? C.buttonHi : C.button;
         const mid = itemH / 2 + 4;
-        if (r.kind === "action") row.addChild(T(r.label, { x: iw / 2, y: mid, size: 10, color: col, align: "center" }));
-        else row.addChild(T(r.label, { x: 8, y: mid, size: 10, color: col }));
-        if (r.kind === "choice") row.addChild(T(`◀ ${r.valueLabel ?? r.value} ▶`, { x: iw - 8, y: mid, size: 10, color: col, align: "right" }));
+        // label and value share the row: the value gets up to half, the label the rest (both fitted)
+        const valueW = r.kind === "choice" ? Math.round(iw * 0.5) - 8 : r.kind === "slider" ? Math.round(iw * 0.42) + 8 : 0;
+        if (r.kind === "action") row.addChild(T(r.label, { x: iw / 2, y: mid, size: 10, color: col, align: "center", maxW: iw - 16 }));
+        else row.addChild(T(r.label, { x: 8, y: mid, size: 10, color: col, maxW: iw - 16 - valueW - (valueW ? 6 : 0) }));
+        if (r.kind === "choice") row.addChild(T(`◀ ${r.valueLabel ?? r.value} ▶`, { x: iw - 8, y: mid, size: 10, color: col, align: "right", maxW: valueW }));
         if (r.kind === "slider") {
           const tw = Math.round(iw * 0.42);
           const tx = iw - tw - 8;
@@ -318,7 +335,7 @@ export class UiKit {
         y += itemH + gap;
       });
       const h = typeof hint === "function" ? hint(v) : hint;
-      if (h) c.addChild(T(h, { x: vw / 2, y: py + ph - 7, size: 8, color: C.muted ?? C.text, align: "center" }));
+      if (h) c.addChild(T(h, { x: vw / 2, y: py + ph - 7, size: 8, color: C.muted ?? C.text, align: "center", maxW: w - 16 }));
     };
     menu.subscribe(render);
     render();
